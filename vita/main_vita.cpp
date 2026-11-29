@@ -55,6 +55,18 @@ bool hasBank(const char* dir) {
   return false;
 }
 
+// Size of a file in bytes, or -1 when it cannot be opened. Logged at startup so a corrupt
+// directory entry (the std::bad_alloc source) is visible in the log before the game runs.
+long fileSize(const std::string& p) {
+  if (FILE* f = std::fopen(p.c_str(), "rb")) {
+    std::fseek(f, 0, SEEK_END);
+    long n = std::ftell(f);
+    std::fclose(f);
+    return n;
+  }
+  return -1;
+}
+
 // The banks are user-supplied, so they live outside the VPK: either in the data
 // folder next to eboot or in the writable home directory.
 void pickDirs() {
@@ -218,6 +230,14 @@ int main(int argc, char** argv) {
   log("boot");
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
   pickDirs();
+  {
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "records: rec-10=%ld rec-9=%ld rec2=%ld",
+                  fileSize(std::string(Platform::saveDir) + "/rec-10.bin"),
+                  fileSize(std::string(Platform::saveDir) + "/rec-9.bin"),
+                  fileSize(std::string(Platform::saveDir) + "/rec2.bin"));
+    log(msg);
+  }
 
   if (!vita::gVideo.init()) {
     log("vita2d init failed");
@@ -258,11 +278,16 @@ int main(int argc, char** argv) {
       int lastState = Game::state;
       double reportAt = nowMs() + 5000;
       long startTicks = 0, startPaints = 0;
+      long state0Frames = 0;
+      bool firstFrame = true;
       while (!exiting && !game.quit) {
         input.poll(game);
         const double start = nowMs();
         const auto old = game.paintCount;
         const int wait = game.runFrame(start, screen);
+        // Crash triage: bad_alloc used to land between "game initialized" and "state=78".
+        if (firstFrame) { firstFrame = false; log("first frame ok"); }
+        if (Game::state == 0 && ++state0Frames == 14) log("state0: boot steps done");
         if (game.paintCount != old) vita::gVideo.present(screen);
 
         if (lastState != Game::state || start >= reportAt) {

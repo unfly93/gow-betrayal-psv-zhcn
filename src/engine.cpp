@@ -50,12 +50,38 @@ struct KeyTableInit {
   }
 } g_keyTableInit;
 
+// Appends a line to the port's log. Vita's cwd (app0:) is read-only, so it uses the home path;
+// elsewhere it matches logJavaException's exceptions.log.
+void engineLog(const char* msg) {
+#if defined(__vita__)
+  const char* path = "ux0:data/gow-betrayal/gow-vita.log";
+#else
+  const char* path = "exceptions.log";
+#endif
+  if (FILE* f = std::fopen(path, "a")) {
+    std::fprintf(f, "[engine] %s\n", msg);
+    std::fclose(f);
+  }
+}
+
+// The largest file the port ever reads whole: the biggest bank is well under 1 MiB. A corrupt
+// directory entry can report gigabytes, and resizing to it throws std::bad_alloc.
+constexpr long kMaxReadFileBytes = 16 * 1024 * 1024;
+
 bool readFile(const std::string& path, std::vector<uint8_t>& out) {
   FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) return false;
   std::fseek(f, 0, SEEK_END);
   long n = std::ftell(f);
-  if (n < 0) { std::fclose(f); return false; }
+  if (n < 0 || n > kMaxReadFileBytes) {
+    std::fclose(f);
+    if (n > kMaxReadFileBytes) {
+      char msg[192];
+      std::snprintf(msg, sizeof msg, "read %s size=%ld rejected", path.c_str(), n);
+      engineLog(msg);
+    }
+    return false;
+  }
   std::fseek(f, 0, SEEK_SET);
   out.resize((size_t)n);
   size_t got = n ? std::fread(out.data(), 1, (size_t)n, f) : 0;
@@ -461,15 +487,29 @@ void Engine::pollKeys() {
 static std::string recPath(int id) { return Platform::saveDir + "/rec" + std::to_string(id) + ".bin"; }
 
 Arr<int8_t> Engine::readRecord(int id) {
+  char msg[96];
   FILE* f = std::fopen(recPath(id).c_str(), "rb");
-  if (!f) return Arr<int8_t>();
+  if (!f) {
+    std::snprintf(msg, sizeof msg, "record rec%d.bin missing", id);
+    engineLog(msg);
+    return Arr<int8_t>();
+  }
   std::fseek(f, 0, SEEK_END);
   long n = std::ftell(f);
-  if (n < 0 || n > INT_MAX) { std::fclose(f); return Arr<int8_t>(); }
+  // The records are tiny (the game save is 76 bytes). A larger file means a corrupt directory
+  // entry; allocating it would throw std::bad_alloc, so treat it as absent instead.
+  if (n < 0 || n > INT_MAX || n > 65536) {
+    std::fclose(f);
+    std::snprintf(msg, sizeof msg, "record rec%d.bin size=%ld rejected", id, n);
+    engineLog(msg);
+    return Arr<int8_t>();
+  }
   std::fseek(f, 0, SEEK_SET);
   Arr<int8_t> out((int)n);
   size_t got = n ? std::fread(out.data(), 1, (size_t)n, f) : 0;
   std::fclose(f);
+  std::snprintf(msg, sizeof msg, "record rec%d.bin size=%ld", id, n);
+  engineLog(msg);
   return got == (size_t)n ? out : Arr<int8_t>();
 }
 
@@ -576,11 +616,25 @@ bool Engine::parseBank(DataInputStream* in) {
       for (int j = width - 1; j >= 0; j--) resourceLengths_[(size_t)i] |= (255 & tmp[p++]) << (j << 3);
     resourceTypes = Arr<int8_t>(count);
     in->readFully(resourceTypes);
-    Arr<int8_t> data(in->readInt());
+    int len = in->readInt();
+    // A corrupt bank can claim a negative or gigabyte payload (the sizes come straight from the
+    // file), and building the length table from garbage would make later copies run off the end.
+    // Reject it here; the bank then behaves like a missing one instead of throwing std::bad_alloc.
+    if (len < 0 || len > in->available()) throw JavaException{"corrupt bank"};
+    int64_t total = 0;
+    for (int i = 0; i < count; i++) {
+      if (resourceLengths_[(size_t)i] < 0) throw JavaException{"corrupt bank"};
+      total += resourceLengths_[(size_t)i];
+      if (total > len) throw JavaException{"corrupt bank"};
+    }
+    Arr<int8_t> data(len);
     in->readFully(data);
     bankData_.assign((const uint8_t*)data.data(), (const uint8_t*)data.data() + data.length());
     return true;
   } catch (const JavaException&) {
+    resourceLengths_.clear();
+    bankData_.clear();
+    resourceTypes = Arr<int8_t>();
     return false;
   }
 }
@@ -608,10 +662,16 @@ void Engine::selectBank(int id) {
         }
 #endif
       }
+      char msg[96];
       if (bytes) {
         DataInputStream in(bytes->data(), (int)bytes->size());
-        parseBank(&in);
+        if (!parseBank(&in)) {
+          std::snprintf(msg, sizeof msg, "bank RP%d corrupt", bank);
+          engineLog(msg);
+        }
       } else {
+        std::snprintf(msg, sizeof msg, "bank RP%d missing", bank);
+        engineLog(msg);
         parseBank(nullptr);
       }
     } else {
