@@ -29,7 +29,11 @@ case "$BRANCH" in
 esac
 
 BUILD_DIR="$ROOT/build-${SAFE_BRANCH}"
-OUT_DIR="$ROOT/dist_vpk/${SAFE_BRANCH}"
+if [[ -d "$ROOT/../out" ]]; then
+  OUT_DIR="$ROOT/../out/psv-${SAFE_BRANCH}"
+else
+  OUT_DIR="$ROOT/dist_vpk/${SAFE_BRANCH}"
+fi
 OUT_VPK="$OUT_DIR/$VPK_NAME"
 
 echo "==> Branch: $BRANCH"
