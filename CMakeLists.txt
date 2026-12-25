@@ -75,6 +75,11 @@ target_include_directories(gow_betrayal PRIVATE
   ${ROOT}/psp                 # locale_psp.h, timgm.h
   ${ROOT}/vita)
 
+target_link_options(gow_betrayal PRIVATE
+  -Wl,-T,${ROOT}/vita/sce_segment_gap.ld)
+set_target_properties(gow_betrayal PROPERTIES
+  LINK_DEPENDS ${ROOT}/vita/sce_segment_gap.ld)
+
 target_link_libraries(gow_betrayal
   vita2d
   SceAppMgr_stub
