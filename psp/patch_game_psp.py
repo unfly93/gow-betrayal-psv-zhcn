@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply Chinese UI, layout, and boot-flow patches to generated psp/GamePsp.cpp."""
+"""Apply Chinese UI, layout, boot-flow, and PSP/PSV gameplay patches to psp/GamePsp.cpp."""
 import re
 import sys
 from pathlib import Path
@@ -28,7 +28,7 @@ def patch(path: Path) -> None:
     if "String toOrbDigits(" in txt:
         raise RuntimeError(f"{path} 已经打过补丁，请先从干净的 Game.cpp 重新生成后再运行")
 
-    # 1. toOrbDigits / toZhDigits 辅助函数
+    # 1. 辅助函数与双系统状态变量
     helper = """namespace {
 String toOrbDigits(const String& s) {
   std::u16string out = s.str();
@@ -43,6 +43,19 @@ String toZhDigits(const String& s) {
     if (ch >= u'0' && ch <= u'9') ch = (char16_t)(0xE020 + (ch - u'0'));
   }
   return String(out.c_str());
+}
+int pspWeaponSlot = 0;      // 0=雅典娜之刃, 1=阿尔忒弥斯之刃
+int pspMagicSlot = 2;       // 2=美杜莎之凝视, 3=哈迪斯之军
+bool pspHeavyQueued = false;
+int pspHeavyPct = 100;      // 重击伤害百分比：裸按70%、□→△ 85%、□→□→△及满段100%
+int pspHeavyWindup = 0;     // 地面裸按重攻击前摇计时 (ms)
+bool pspDeferSwingSfx = false; // 裸按重击前摇结束再播挥刀音效
+bool pspAirHeavyUsed = false;
+int pspNoMagicFlash = 0;    // 缺蓝按 R 时的蓝条闪烁计时 (ms)
+int pspHudIcon(int mode, int upgSel) {
+  int idx = (38 + mode) + ((upgSel > 0) ? (4 - upgSel) : 0);
+  if (idx > 41) idx = (38 + (idx - 41)) - 1;
+  return idx;
 }
 }  // namespace
 
@@ -321,7 +334,7 @@ String toZhDigits(const String& s) {
         count=1,
     )
 
-    # 14. 底栏浮空数字风格统一（连击数、献祭门剩余数、竞技场击杀数）
+    # 14. 底栏浮空数字风格统一（连击数、献祭门剩余数、竞技场击杀数均用 16px 点阵数字）
     txt = must_replace(
         txt,
         'this->drawString(var1, (jstr((jstr(comboHits) + jstr(String(u" ")))) + jstr(this->getString(171))), 120, (kScreenH - 23), 1);',
@@ -341,18 +354,733 @@ String toZhDigits(const String& s) {
         "14_challenge_digits",
     )
 
-    # 15. 修复帮助/制作人员滚动框高度（避免被 32px 底栏遮挡）与对话顶部裁剪
+    # 15. PSP/PSV 风格完整改造：双系统武器/魔法、正传标准轻重攻击平衡、L 防御取消、双槽 HUD、全部修复与优化
+    # 15a. 原版风双槽 HUD（主圆槽=当前魔法，正下方原生圆框=当前武器）+ 缺蓝闪烁与负值保护
+    txt = must_replace(
+        txt,
+"""  int var2 = 0;
+  if (((var2 = ((38 + this->weaponMode) + ((upgradeSelection > 0) ? (4 - upgradeSelection) : 0))) > 41)) {
+    var2 = ((38 + (var2 - 41)) - 1);
+  }
+  aK[var2]->draw(var1, 12, 27, 0);""",
+"""  const int mIdx = pspHudIcon(pspMagicSlot, upgradeSelection);
+  const int wIdx = pspHudIcon(pspWeaponSlot, upgradeSelection);
+  aK[mIdx]->draw(var1, 12, 27, 0);
+  const int subX = 22 - (aK[89]->width >> 1);
+  const int subY = 56;
+  aK[89]->draw(var1, subX - aK[89]->offsetX, subY - aK[89]->offsetY, 0);
+  aK[wIdx]->draw(var1, subX + ((aK[89]->width - aK[wIdx]->width) >> 1) - aK[wIdx]->offsetX, subY + ((aK[89]->height - aK[wIdx]->height) >> 1) - aK[wIdx]->offsetY, 0);""",
+        "15a_hud_icons",
+    )
+    txt = must_replace(
+        txt,
+"""  if (((magic <= 0) && ((magicModeA || this->magicModeC) || magicModeB))) {
+    var1->setColor(this->flashColor);
+    var1->fillRect(56, 23, ((this->maxMagic * 9) >> 8), 3);
+  } else {
+    var1->setColor(104191);
+    var1->fillRect(56, 23, ((magic * 9) >> 8), 3);
+  }""",
+"""  if ((pspNoMagicFlash > 0) || ((magic <= 0) && ((magicModeA || this->magicModeC) || magicModeB))) {
+    var1->setColor(this->flashColor);
+    var1->fillRect(56, 23, ((this->maxMagic * 9) >> 8), 3);
+  } else {
+    var1->setColor(104191);
+    var1->fillRect(56, 23, ((std::max(0, magic) * 9) >> 8), 3);
+  }""",
+        "15a_hud_magic_bar",
+    )
+
+    # 15b. resetWeaponMode：仅清瞬时魔法态，蓝空时才回退雅典娜之刃
+    txt = must_replace(
+        txt,
+"""void Game::resetWeaponMode() {
+  magicModeB = false;
+  this->magicModeC = false;
+  magicModeA = false;
+  this->weaponMode = 0;
+}""",
+"""void Game::resetWeaponMode() {
+  magicModeB = false;
+  this->magicModeC = false;
+  if (magic <= 0) pspWeaponSlot = 0;
+  magicModeA = (pspWeaponSlot == 1);
+  this->weaponMode = pspWeaponSlot;
+}""",
+        "15b_resetWeaponMode",
+    )
+
+    # 15c. 进关初始化重置状态
+    txt = must_replace(
+        txt,
+        "  this->blocking = false;\n  this->resetWeaponMode();",
+        "  this->blocking = false;\n  pspWeaponSlot = 0;\n  pspHeavyQueued = false;\n  pspHeavyPct = 100;\n  pspHeavyWindup = 0;\n  pspDeferSwingSfx = false;\n  pspAirHeavyUsed = false;\n  pspNoMagicFlash = 0;\n  this->resetWeaponMode();",
+        "15c_level_init",
+    )
+
+    # 15d. 地面裸按重攻击 120ms 抬手前摇（定格起手帧 + 延迟到真正挥刀时播音效）
+    txt = must_replace(
+        txt,
+        "  if (((var2 && (!hangingOnBar)) && (this->health > 0))) {",
+        "  if (((var2 && (!hangingOnBar)) && (this->health > 0)) && (!pspDeferSwingSfx)) {",
+        "15d_defer_swing_sfx",
+    )
+    txt = must_replace(
+        txt,
+        "  bool var7 = this->stepAnim(135, this->frameDelta);",
+"""  bool var7 = true;
+  bool pspInWindup = false;
+  if ((pspHeavyWindup > 0) && ((playerAnim == 60) || (playerAnim == 77))) {
+    pspHeavyWindup -= this->frameDelta;
+    if (pspHeavyWindup > 0) {
+      pspInWindup = true;
+      Engine::animDeltaX = 0;
+      Engine::animDeltaY = 0;
+    } else {
+      pspHeavyWindup = 0;
+    }
+  } else {
+    pspHeavyWindup = 0;
+  }
+  if (!pspInWindup) {
+    if (pspDeferSwingSfx) {
+      pspDeferSwingSfx = false;
+      if (((playerAnim == 60) || (playerAnim == 77)) && (this->health > 0)) {
+        this->playSound((magicModeA ? 4 : 6) + (this->randomValue & 1));
+      }
+    }
+    var7 = this->stepAnim(135, this->frameDelta);
+  }""",
+        "15d_windup_step",
+    )
+
+    # 15e. 防御中推左右仅原地转向，不破防 + 防御中按跳直接起跳
+    txt = must_replace(
+        txt,
+"""                if (((this->playerAction == 0) || (this->playerAction == 3))) {
+                  facingRight = false;""",
+"""                if (this->blocking && Engine::blockHeld) {
+                  facingRight = false;
+                } else if (((this->playerAction == 0) || (this->playerAction == 3))) {
+                  facingRight = false;""",
+        "15e_turn_left",
+    )
+    txt = must_replace(
+        txt,
+"""                if (((this->playerAction == 0) || (this->playerAction == 3))) {
+                  if ((((((this->getCellFlags((this->gA + 1), (gB - 1)) & 1) != 0)""",
+"""                if (this->blocking && Engine::blockHeld) {
+                  facingRight = true;
+                } else if (((this->playerAction == 0) || (this->playerAction == 3))) {
+                  if ((((((this->getCellFlags((this->gA + 1), (gB - 1)) & 1) != 0)""",
+        "15e_turn_right",
+    )
+    txt = must_replace(
+        txt,
+"""              if (this->blocking) {
+                this->blocking = false;
+                this->setPlayerAction(0);
+              } else if ((((((this->playerAction != 24) && (this->playerAction != 26)) && (this->playerAction != 3)) && (this->playerAction != 38)) && (this->playerAction != 30))) {
+                this->setPlayerAction(24);
+              }""",
+"""              if (this->blocking) {
+                this->blocking = false;
+                var7 = true;
+                this->setPlayerAction(24);
+              } else if ((((((this->playerAction != 24) && (this->playerAction != 26)) && (this->playerAction != 3)) && (this->playerAction != 38)) && (this->playerAction != 30))) {
+                this->setPlayerAction(24);
+              }""",
+        "15e_block_jump",
+    )
+
+    # 15f. 重击中推反方向连击窗口修复 + 宝箱拉杆双向即时交互（清零奔跑首帧滑步）
+    txt = must_replace(
+        txt,
+"""            } else if ((((facingRight && (this->attacking || this->airAttacking)) && (this->grappledEnemy < 0)) && (!this->climbing))) {
+              var40 = 150;
+              if (((magicModeA && (this->comboIndex > this->magicAComboLength)) || ((!magicModeA) && (this->comboIndex > bladesComboLength)))) {
+                var40 = 600;
+              }
+              if ((attackTimer > var40)) {
+                this->attackQueued = true;
+                this->queuedFacingRight = false;
+              }""",
+"""            } else if ((((facingRight && (this->attacking || this->airAttacking)) && (this->grappledEnemy < 0)) && (!this->climbing))) {
+              var40 = ((playerAnim == 60) || (playerAnim == 77) || (playerAnim == 69) || (playerAnim == 85)) ? 600 : 150;
+              if ((attackTimer > var40)) {
+                pspHeavyQueued = false;
+                this->attackQueued = true;
+                this->queuedFacingRight = false;
+              }""",
+        "15f_reverse_left",
+    )
+    txt = must_replace(
+        txt,
+"""            } else if ((((((!facingRight) && (this->attacking || this->airAttacking)) && (this->grappledEnemy < 0)) && (!this->climbing)) && (!hangingOnBar))) {
+              var39 = 150;
+              if (((magicModeA && (this->comboIndex > this->magicAComboLength)) || ((!magicModeA) && (this->comboIndex > bladesComboLength)))) {
+                var39 = 600;
+              }
+              if ((attackTimer > var39)) {
+                this->attackQueued = true;
+                this->queuedFacingRight = true;
+              }""",
+"""            } else if ((((((!facingRight) && (this->attacking || this->airAttacking)) && (this->grappledEnemy < 0)) && (!this->climbing)) && (!hangingOnBar))) {
+              var39 = ((playerAnim == 60) || (playerAnim == 77) || (playerAnim == 69) || (playerAnim == 85)) ? 600 : 150;
+              if ((attackTimer > var39)) {
+                pspHeavyQueued = false;
+                this->attackQueued = true;
+                this->queuedFacingRight = true;
+              }""",
+        "15f_reverse_right",
+    )
+    txt = must_replace(
+        txt,
+"""            } else if ((this->playerAction == 0)) {
+              if (facingRight) {
+                for (int var37 = this->chestLast; (var37 >= 0); (var37--)) {
+                  if ((((!chestOpened[var37]) && rectsOverlap(this->chestX[var37], this->chestY[var37], this->chestWidth, this->chestHeight, (this->playerX - this->frontExtent), this->playerY, playerWidth, this->playerHeight)) && (jlang::abs<int>((int)((this->playerY - this->chestY[var37]))) < 11))) {
+                    this->setPlayerAction(31);
+                    this->playerX = (this->chestX[var37] + (this->chestWidth >> 1));
+                  }
+                }
+              }
+              for (int var38 = this->switchLast; (var38 >= 0); (var38--)) {
+                if (((facingRight && this->switchIsLever[var38]) && rectsOverlap((this->playerX - (playerWidth >> 1)), (this->playerY - this->playerHeight), playerWidth, this->playerHeight, (this->switchX[var38] - 22), switchY[var38], 44, 22))) {
+                  this->hS = var38;
+                  this->hT = var38;
+                  if ((!this->switchOn[var38])) {
+                    this->setPlayerAction(15);
+                  } else {
+                    this->setPlayerAction(17);
+                  }
+                  this->playerX = this->switchX[var38];
+                  this->switchOn[var38] = (!this->switchOn[var38]);
+                }
+              }
+            }""",
+"""            } else if (((this->playerAction == 0) || (this->playerAction == 9))) {
+              for (int var37 = this->chestLast; (var37 >= 0); (var37--)) {
+                if ((((!chestOpened[var37]) && rectsOverlap(this->chestX[var37], this->chestY[var37], this->chestWidth, this->chestHeight, (this->playerX - this->frontExtent), this->playerY, playerWidth, this->playerHeight)) && (jlang::abs<int>((int)((this->playerY - this->chestY[var37]))) < 11))) {
+                  facingRight = true;
+                  var7 = true;
+                  Engine::animDeltaX = 0;
+                  Engine::animDeltaY = 0;
+                  this->setPlayerAction(31);
+                  this->playerX = (this->chestX[var37] + (this->chestWidth >> 1));
+                }
+              }
+              for (int var38 = this->switchLast; (var38 >= 0); (var38--)) {
+                if ((this->switchIsLever[var38] && rectsOverlap((this->playerX - (playerWidth >> 1)), (this->playerY - this->playerHeight), playerWidth, this->playerHeight, (this->switchX[var38] - 22), switchY[var38], 44, 22))) {
+                  facingRight = true;
+                  var7 = true;
+                  Engine::animDeltaX = 0;
+                  Engine::animDeltaY = 0;
+                  this->hS = var38;
+                  this->hT = var38;
+                  if ((!this->switchOn[var38])) {
+                    this->setPlayerAction(15);
+                  } else {
+                    this->setPlayerAction(17);
+                  }
+                  this->playerX = this->switchX[var38];
+                  this->switchOn[var38] = (!this->switchOn[var38]);
+                }
+              }
+            }""",
+        "15f_chest_lever",
+    )
+
+    # 15g. 剥离 case 6 防御；□ 专职武器轻攻击（奔跑首帧直出停步 + 爬梯/吊杆临时双刀不扣蓝）
+    txt = must_replace(
+        txt,
+"""            if (((((((((this->onGround && (!this->balancing)) && (!this->go)) && (!this->usingSwitch)) && (!this->openingChest)) && (this->grappledEnemy < 0)) && (playerAnim != 24)) && (playerAnim != 48)) && (playerAnim != 30))) {
+              this->blocking = true;
+              this->setPlayerAction(3);
+            }""",
+"""            /* blocking moved to dedicated L trigger (Engine::blockHeld) */""",
+        "15g_strip_case6_block",
+    )
+    txt = must_replace(
+        txt,
+"""              if (((this->playerAction != 0) && (this->playerAction != 3))) {
+                if (((((!this->onGround) || magicModeB) || this->magicModeC) || (magicModeA && (magic < 0)))) {
+                  break;
+                }
+                var35 = 150;
+                if (((magicModeA && (this->comboIndex > this->magicAComboLength)) || ((!magicModeA) && (this->comboIndex > bladesComboLength)))) {
+                  var35 = 600;
+                }
+                if ((attackTimer > var35)) {
+                  this->attackQueued = true;
+                }
+              } else {
+                this->blocking = false;
+                var7 = true;
+                if ((magicModeB && (magic > ((magicBLevel + 1) << 2)))) {
+                  this->setPlayerAction(94);
+                } else if (((this->magicModeC && (magic > 256)) && (this->pickupLast < 10))) {
+                  this->setPlayerAction(95);
+                  this->resetWeaponMode();
+                } else {
+                  magicModeB = false;
+                  this->magicModeC = false;
+                  if (((!magicModeA) || (magic <= 0))) {
+                    this->resetWeaponMode();
+                  }
+                  this->queuedFacingRight = facingRight;
+                  if (((!magicModeA) || (magic > 0))) {
+                    this->setPlayerAction(54);
+                  }
+                }
+              }""",
+"""              if (((this->playerAction != 0) && (this->playerAction != 3) && (this->playerAction != 9))) {
+                if (((!this->onGround) || magicModeB || this->magicModeC)) {
+                  break;
+                }
+                var35 = ((playerAnim == 60) || (playerAnim == 77)) ? 600 : 150;
+                if ((attackTimer > var35)) {
+                  pspHeavyQueued = false;
+                  this->attackQueued = true;
+                }
+              } else {
+                this->blocking = false;
+                var7 = true;
+                Engine::animDeltaX = 0;
+                Engine::animDeltaY = 0;
+                pspHeavyQueued = false;
+                pspHeavyWindup = 0;
+                pspDeferSwingSfx = false;
+                pspHeavyPct = 100;
+                magicModeB = false;
+                this->magicModeC = false;
+                if (magicModeA && magic <= 0) {
+                  pspWeaponSlot = 0;
+                  magicModeA = false;
+                  this->weaponMode = 0;
+                }
+                this->queuedFacingRight = facingRight;
+                this->setPlayerAction(54);
+              }""",
+        "15g_square_ground",
+    )
+    txt = must_replace(
+        txt,
+"""              if ((!this->airAttacking)) {
+                this->queuedFacingRight = facingRight;
+                this->setPlayerAction(67);
+              } else {
+                var34 = 150;
+                if (((magicModeA && (this->comboIndex > this->magicAComboLength)) || ((!magicModeA) && (this->comboIndex > bladesComboLength)))) {
+                  var34 = 600;
+                }
+                if ((attackTimer > var34)) {
+                  this->attackQueued = true;
+                }
+              }
+            } else if ((hangingOnBar && (!this->attacking))) {
+              if ((this->playerAction != 47)) {
+                this->resetWeaponMode();
+                this->setPlayerAction(47);
+              }
+            } else if ((this->climbing && (!this->attacking))) {
+              this->resetWeaponMode();
+              this->setPlayerAction(36);
+            }""",
+"""              if ((!this->airAttacking)) {
+                var7 = true;
+                pspHeavyQueued = false;
+                pspHeavyWindup = 0;
+                pspDeferSwingSfx = false;
+                pspHeavyPct = 100;
+                this->queuedFacingRight = facingRight;
+                this->setPlayerAction(67);
+              } else {
+                var34 = ((playerAnim == 69) || (playerAnim == 85)) ? 600 : 150;
+                if ((attackTimer > var34)) {
+                  pspHeavyQueued = false;
+                  this->attackQueued = true;
+                }
+              }
+            } else if ((hangingOnBar && (!this->attacking))) {
+              if ((this->playerAction != 47)) {
+                pspDeferSwingSfx = false;
+                magicModeA = false;
+                this->weaponMode = 0;
+                this->setPlayerAction(47);
+              }
+            } else if ((this->climbing && (!this->attacking))) {
+              pspDeferSwingSfx = false;
+              magicModeA = false;
+              this->weaponMode = 0;
+              this->setPlayerAction(36);
+            }""",
+        "15g_square_air_climb",
+    )
+
+    # 15h. 状态兜底 + L 防御/轻击取消前置 + 安全切武器(L+△)/切魔法(L+R) + 放魔法(R) + 重攻击(△)
+    txt = must_replace(
+        txt,
+"""      if (((this->heldKey != 6) && this->blocking)) {
+        this->blocking = false;
+        this->setPlayerAction(0);
+      }""",
+"""      if (pspNoMagicFlash > 0) {
+        pspNoMagicFlash -= this->frameDelta;
+        if (pspNoMagicFlash < 0) pspNoMagicFlash = 0;
+      }
+      if (this->blocking && (this->playerAction != 3) && (this->playerAction != 97) && (this->playerAction != 27)) {
+        this->blocking = false;
+      }
+      if (this->onGround || this->onPlatform || this->climbing || hangingOnBar || ledgeHanging) {
+        pspAirHeavyUsed = false;
+      } else if ((playerAnim == 69) || (playerAnim == 85)) {
+        pspAirHeavyUsed = true;
+      }
+      if (!this->attacking && !this->airAttacking) {
+        pspHeavyWindup = 0;
+        pspDeferSwingSfx = false;
+        pspHeavyPct = 100;
+      }
+      if (!this->attackQueued) pspHeavyQueued = false;
+      if (magicModeB && (this->playerAction != 94)) {
+        magicModeB = false;
+      }
+      const bool canBlockBase = !qteActive && this->cameraPanX < 0 &&
+          this->onGround && !gl && this->health > 0 && this->grappledEnemy < 0 &&
+          !this->balancing && !this->go && !this->usingSwitch && !this->openingChest &&
+          !this->climbing && !hangingOnBar;
+      const bool canLightCancel = this->attacking && (playerAnim != 60) && (playerAnim != 77) && Engine::blockPressed;
+      const bool canIdleBlock = Engine::blockHeld &&
+          (this->playerAction == 0 || this->playerAction == 9 ||
+           this->playerAction == 27 || this->playerAction == 28 || this->playerAction == 29);
+      if ((!Engine::blockHeld) && this->blocking) {
+        this->blocking = false;
+        var7 = true;
+        this->setPlayerAction(0);
+      } else if (!this->blocking && canBlockBase && (canIdleBlock || canLightCancel)) {
+        this->blocking = true;
+        this->attackQueued = false;
+        pspHeavyQueued = false;
+        pspHeavyWindup = 0;
+        pspDeferSwingSfx = false;
+        pspHeavyPct = 100;
+        var7 = true;
+        Engine::animDeltaX = 0;
+        Engine::animDeltaY = 0;
+        this->setPlayerAction(3);
+      }
+      if (!qteActive && this->cameraPanX < 0) {
+        if (Engine::switchWeaponPressed) {
+          pspWeaponSlot = (pspWeaponSlot == 0) ? 1 : 0;
+          if (!this->attacking && !this->airAttacking && !this->climbing && !hangingOnBar &&
+              !magicModeB && !this->magicModeC) {
+            magicModeA = (pspWeaponSlot == 1);
+            this->weaponMode = pspWeaponSlot;
+            if (this->playerAction == 0) {
+              var7 = true;
+              this->setPlayerAction(0);
+            } else if (this->playerAction == 3) {
+              var7 = true;
+              this->setPlayerAction(3);
+            }
+          }
+        }
+        if (Engine::switchMagicPressed) {
+          pspMagicSlot = (pspMagicSlot == 2) ? 3 : 2;
+        }
+        if (Engine::heavyPressed && !this->openingChest && !this->go && !this->usingSwitch && this->grappledEnemy < 0) {
+          const bool wantDir = (this->heldKey == 2) ? false : ((this->heldKey == 5) ? true : facingRight);
+          if (this->onGround && !this->onPlatform) {
+            if (this->playerAction == 0 || this->playerAction == 3 || this->playerAction == 9) {
+              this->blocking = false;
+              var7 = true;
+              pspHeavyQueued = false;
+              pspHeavyPct = 70;
+              pspHeavyWindup = 120;
+              pspDeferSwingSfx = true;
+              Engine::animDeltaX = 0;
+              Engine::animDeltaY = 0;
+              magicModeB = false;
+              this->magicModeC = false;
+              if (magicModeA && magic <= 0) { pspWeaponSlot = 0; magicModeA = false; this->weaponMode = 0; }
+              facingRight = wantDir;
+              this->queuedFacingRight = wantDir;
+              this->comboIndex = magicModeA ? this->magicAComboLength : bladesComboLength;
+              this->fR = false;
+              this->setPlayerAction(54);
+            } else if (this->attacking && !this->climbing && !hangingOnBar && (playerAnim != 60) && (playerAnim != 77)) {
+              if (attackTimer > 150) {
+                this->queuedFacingRight = wantDir;
+                pspHeavyQueued = true;
+                this->attackQueued = true;
+              }
+            }
+          } else if (!this->onGround && !this->onPlatform && !this->climbing && !hangingOnBar && playerAnim != 120 && playerAnim != 121 && !this->attacking && this->playerAction != 37 && !pspAirHeavyUsed) {
+            if (magicModeA && magic <= 0) { pspWeaponSlot = 0; magicModeA = false; this->weaponMode = 0; }
+            if (!this->airAttacking) {
+              var7 = true;
+              pspAirHeavyUsed = true;
+              pspHeavyPct = 70;
+              pspHeavyWindup = 0;
+              pspDeferSwingSfx = false;
+              facingRight = wantDir;
+              this->queuedFacingRight = wantDir;
+              this->comboIndex = (2 - ((bladesLevel < 3) ? 1 : 0));
+              this->setPlayerAction(67);
+            } else if ((playerAnim != 69) && (playerAnim != 85)) {
+              if (attackTimer > 150) {
+                this->queuedFacingRight = wantDir;
+                pspHeavyQueued = true;
+                this->attackQueued = true;
+              }
+            }
+          }
+        }
+        if ((Engine::magicHeld || Engine::magicPressed) && !this->openingChest && !this->go && !this->usingSwitch &&
+            this->onGround && this->grappledEnemy < 0 && !this->onPlatform &&
+            (this->playerAction == 0 || this->playerAction == 3 || this->playerAction == 9)) {
+          if (pspMagicSlot == 2 && Engine::magicHeld) {
+            if (magic > ((magicBLevel + 1) << 2)) {
+              this->blocking = false;
+              var7 = true;
+              Engine::animDeltaX = 0;
+              Engine::animDeltaY = 0;
+              magicModeB = true;
+              this->magicModeC = false;
+              this->setPlayerAction(94);
+            } else if (Engine::magicPressed) {
+              pspNoMagicFlash = 500;
+            }
+          } else if (pspMagicSlot == 3 && Engine::magicPressed) {
+            if (magic >= 256 && this->pickupLast < 10) {
+              this->blocking = false;
+              var7 = true;
+              Engine::animDeltaX = 0;
+              Engine::animDeltaY = 0;
+              magicModeB = false;
+              this->magicModeC = true;
+              this->setPlayerAction(95);
+              this->resetWeaponMode();
+            } else if (magic < 256) {
+              pspNoMagicFlash = 500;
+            }
+          }
+        }
+      }
+      if (!this->attacking && !this->airAttacking && !this->climbing && !hangingOnBar &&
+          !magicModeB && !this->magicModeC && (this->weaponMode != pspWeaponSlot)) {
+        magicModeA = (pspWeaponSlot == 1);
+        this->weaponMode = pspWeaponSlot;
+        if (this->playerAction == 0) {
+          var7 = true;
+          this->setPlayerAction(0);
+        } else if (this->playerAction == 3) {
+          var7 = true;
+          this->setPlayerAction(3);
+        }
+      }
+      Engine::switchWeaponPressed = false;
+      Engine::switchMagicPressed = false;
+      Engine::heavyPressed = false;
+      Engine::magicPressed = false;
+      Engine::blockPressed = false;""",
+        "15h_core_actions",
+    )
+
+    # 15i. 美杜莎引导由 Engine::magicHeld (R) 维持 + 大剑扣蓝下限钳位到 0
+    txt = must_replace(
+        txt,
+"""      if ((((this->heldKey != 8) || (magic <= 0)) && (this->playerAction == 94))) {
+        this->setPlayerAction(0);
+        if ((magic <= 0)) {
+          magic = 0;
+        }
+        this->resetWeaponMode();
+      }
+      if (((this->heldKey == 8) && (this->playerAction == 94))) {
+        magic -= 12;
+      }""",
+"""      if ((((!Engine::magicHeld) || (magic <= 0)) && (this->playerAction == 94))) {
+        this->setPlayerAction(0);
+        if ((magic <= 0)) {
+          magic = 0;
+        }
+        this->resetWeaponMode();
+      }
+      if ((Engine::magicHeld && (this->playerAction == 94))) {
+        magic -= 12;
+      }""",
+        "15i_medusa_hold",
+    )
+    txt = must_replace(
+        txt,
+"""            if (magicModeA) {
+              magic = (magic - ((fN[this->comboIndex] << 1) + fN[this->comboIndex]));
+            }""",
+"""            if (magicModeA) {
+              magic = (magic - ((fN[this->comboIndex] << 1) + fN[this->comboIndex]));
+              if (magic < 0) magic = 0;
+            }""",
+        "15i_artemis_mana_clamp",
+    )
+
+    # 15j. 阶梯派生衔接 + 前摇停帧与无判定 + 轻重无霸体（陷阱清 blocking）+ 大剑空战主框修复
+    txt = must_replace(
+        txt,
+"""        } else if ((this->attacking && this->attackQueued)) {
+          facingRight = this->queuedFacingRight;
+          this->setPlayerAction(54);
+          attackTimer = 0;
+          this->attackQueued = false;""",
+"""        } else if ((this->attacking && this->attackQueued)) {
+          facingRight = this->queuedFacingRight;
+          pspHeavyWindup = 0;
+          pspDeferSwingSfx = false;
+          if (magicModeA && magic <= 0) {
+            pspWeaponSlot = 0;
+            magicModeA = false;
+            this->weaponMode = 0;
+          }
+          if (pspHeavyQueued) {
+            pspHeavyQueued = false;
+            pspHeavyPct = (this->comboIndex <= 0) ? 70 : ((this->comboIndex == 1) ? 85 : 100);
+            this->comboIndex = magicModeA ? this->magicAComboLength : bladesComboLength;
+            this->fR = false;
+          } else {
+            pspHeavyPct = 100;
+          }
+          this->setPlayerAction(54);
+          attackTimer = 0;
+          this->attackQueued = false;""",
+        "15j_ground_queue",
+    )
+    txt = must_replace(
+        txt,
+"""        } else {
+          this->setPlayerAction(67);
+          facingRight = this->queuedFacingRight;
+          this->attackQueued = false;
+        }""",
+"""        } else {
+          pspHeavyWindup = 0;
+          pspDeferSwingSfx = false;
+          if (magicModeA && magic <= 0) {
+            pspWeaponSlot = 0;
+            magicModeA = false;
+            this->weaponMode = 0;
+          }
+          if (pspHeavyQueued) {
+            pspHeavyQueued = false;
+            pspAirHeavyUsed = true;
+            const int airFinIdx = (2 - ((bladesLevel < 3) ? 1 : 0));
+            pspHeavyPct = (this->comboIndex <= 0) ? 70 : ((this->comboIndex >= airFinIdx) ? 100 : 85);
+            this->comboIndex = airFinIdx;
+          } else {
+            pspHeavyPct = 100;
+          }
+          this->setPlayerAction(67);
+          facingRight = this->queuedFacingRight;
+          this->attackQueued = false;
+        }""",
+        "15j_air_queue",
+    )
+    txt = must_replace(
+        txt,
+"""  if (((!this->attacking) && (!this->airAttacking))) {
+    attackTimer = 0;
+  } else {
+    attackTimer = (attackTimer + this->frameDelta);
+  }""",
+"""  if (((!this->attacking) && (!this->airAttacking))) {
+    attackTimer = 0;
+  } else if (!pspInWindup && (pspHeavyWindup <= 0)) {
+    attackTimer = (attackTimer + this->frameDelta);
+  }""",
+        "15j_attackTimer_windup",
+    )
+    txt = must_replace(
+        txt,
+"""  if ((((((((((((this->health >= this->healthPrev) && (!this->blockedHit)) || (this->grappledEnemy >= 0)) || gl) || this->go) || this->attacking) || (playerAnim == 60)) || (playerAnim == 77)) || (this->health <= 0)) || (!this->onGround)) || ((this->playerX == this->checkpointX) && (this->playerY == this->checkpointY)))) {
+    if ((((hangingOnBar && (this->health < this->healthPrev)) && (!gl)) && (!this->attacking))) {""",
+"""  if (((this->health >= this->healthPrev) && (!this->blockedHit)) || (this->grappledEnemy >= 0) || gl || this->go || (this->health <= 0) || (!this->onGround) || ((this->playerX == this->checkpointX) && (this->playerY == this->checkpointY))) {
+    if (hangingOnBar && (this->health < this->healthPrev) && (!gl)) {""",
+        "15j_no_superarmor_enemy",
+    )
+    txt = must_replace(
+        txt,
+"""        if (((((((((!gl) && (!this->go)) && (!this->attacking)) && (playerAnim != 52)) && (playerAnim != 53)) && (playerAnim != 60)) && (playerAnim != 77)) && this->onGround)) {
+          this->setPlayerAction(5);
+        }""",
+"""        if ((!gl) && (!this->go) && (playerAnim != 52) && (playerAnim != 53) && this->onGround) {
+          this->blocking = false;
+          this->setPlayerAction(5);
+        }""",
+        "15j_no_superarmor_hazard",
+    )
+    txt = must_replace(
+        txt,
+        "  this->getBoxesAt(this->playerX, this->playerY, 135, this->playerBoxes, facingRight);",
+"""  this->getBoxesAt(this->playerX, this->playerY, 135, this->playerBoxes, facingRight);
+  if (pspInWindup || (pspHeavyWindup > 0)) {
+    for (int pbi = 0; pbi < this->playerBoxes.length(); ++pbi) this->playerBoxes[pbi] = 0;
+  }""",
+        "15j_boxes_windup",
+    )
+    txt = must_replace(
+        txt,
+        "if ((((magicModeA && (!this->airAttacking)) && (hj < 3)) || ((!magicModeA) && (!magicModeB)))) {",
+        "if (((magicModeA && (hj < 3)) || ((!magicModeA) && (!magicModeB)))) {",
+        "15j_artemis_air_dmg",
+    )
+    txt = must_replace(
+        txt,
+        "int var24 = (magicModeA ? (fN[this->comboIndex] << magicALevel) : (fM[this->comboIndex] << bladesLevel));",
+        "int var24 = (magicModeA ? (fN[this->comboIndex] << magicALevel) : (fM[this->comboIndex] << bladesLevel));\n            if (pspHeavyPct != 100) var24 = (var24 * pspHeavyPct + 50) / 100;",
+        "15j_heavy_dmg1",
+    )
+    txt = must_replace(
+        txt,
+        "int var108 = (magicModeA ? (fN[this->comboIndex] << magicALevel) : (fM[this->comboIndex] << bladesLevel));",
+        "int var108 = (magicModeA ? (fN[this->comboIndex] << magicALevel) : (fM[this->comboIndex] << bladesLevel));\n            if (pspHeavyPct != 100) var108 = (var108 * pspHeavyPct + 50) / 100;",
+        "15j_heavy_dmg2",
+    )
+
+    # 15k. 教程触发时自动分流至对应武器/魔法槽
+    txt = must_replace(
+        txt,
+"""      if ((this->cv > 3)) {
+        int var1 = ((this->cv - 3) - 1);
+        this->weaponMode = var1;
+        magicModeA = (this->weaponMode == 1);
+        magicModeB = (this->weaponMode == 2);
+        this->magicModeC = (this->weaponMode == 3);
+      }""",
+"""      if ((this->cv > 3)) {
+        int var1 = ((this->cv - 3) - 1);
+        if (var1 <= 1) {
+          pspWeaponSlot = var1;
+          magicModeA = (pspWeaponSlot == 1);
+          this->weaponMode = pspWeaponSlot;
+        } else {
+          pspMagicSlot = var1;
+        }
+      }""",
+        "15k_tutorial_slot",
+    )
+
+    # 15l. 帮助/制作人员滚动框高度与对话顶部裁剪回归修复
     txt = must_replace(
         txt,
         "this->a(var1, var2, 17, 42, 200, 250, this->hU);",
         "this->a(var1, var2, 17, 42, 200, kScreenH - 80, this->hU);",
-        "15_help_scroll_height",
+        "15l_help_scroll_height",
     )
     txt = must_replace(
         txt,
         "this->setClip(var1, (-uiX()), hX, viewW, hZ);",
         "this->setClip(var1, (-uiX()), hX - 4, viewW, hZ + 4);",
-        "15_dialogue_clip",
+        "15l_dialogue_clip",
     )
 
     path.write_text(txt, encoding="utf-8")

@@ -44,6 +44,13 @@ class SoundPlayer;
 
 class Engine {
  public:
+  static inline bool blockHeld = false;
+  static inline bool blockPressed = false;
+  static inline bool heavyPressed = false;
+  static inline bool magicHeld = false;
+  static inline bool magicPressed = false;
+  static inline bool switchWeaponPressed = false;
+  static inline bool switchMagicPressed = false;
   explicit Engine(MIDlet* midlet);
   virtual ~Engine() = default;
 

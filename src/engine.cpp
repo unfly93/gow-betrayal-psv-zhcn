@@ -472,6 +472,13 @@ void Engine::clearKeys() {
   pendingReleased_ |= keysHeld;
   keysPressed = 0;
   keysHeld = 0;
+  blockHeld = false;
+  blockPressed = false;
+  heavyPressed = false;
+  magicHeld = false;
+  magicPressed = false;
+  switchWeaponPressed = false;
+  switchMagicPressed = false;
 }
 
 void Engine::pollKeys() {

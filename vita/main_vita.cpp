@@ -29,7 +29,7 @@ void shutdownAudio();
 unsigned playIntro(bool (*cancel)(), void (*log)(const char*));
 
 namespace {
-constexpr const char* kBuild = "vita-zh-001";
+constexpr const char* kBuild = "vita-zh-psv-001";
 constexpr const char* kHomeDir = "ux0:data/gow-betrayal";
 int fps = 30;
 std::atomic<bool> exiting{false};
@@ -168,6 +168,8 @@ struct Controls {
   bool sent[8]{};
   unsigned suppress = 0;
   bool suppressNext = false;
+  unsigned prev_b = 0;
+  bool r_consumed_by_combo = false;
   int last_state = -1;
   // Cross latched onto FIRE (the QTE "OK" prompt) until it is released, so that
   // holding it through the next prompt cannot inject a spurious UP press.
@@ -183,35 +185,77 @@ struct Controls {
       }
     } else {
       pad.lx = pad.ly = 128;
+      prev_b = 0;
+      r_consumed_by_combo = false;
       crossFire = false;
       suppressNext = true;
     }
-    if (!reset && last_state != 100 && Game::state == 100) {
+    const bool in_gameplay = (Game::state == 100);
+    const bool in_dialogue = (Game::state == 101);
+    const bool in_play_overlay = (Game::state == 101 || Game::state == 105);
+    const bool allow_circle_cancel = (!in_gameplay && !in_play_overlay);
+    if (!reset && last_state != 100 && in_gameplay) {
       suppress |= pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE |
                                  SCE_CTRL_TRIANGLE | SCE_CTRL_L1 | SCE_CTRL_R1);
     }
     last_state = Game::state;
     suppress &= pad.buttons;
     const unsigned b = pad.buttons & ~suppress;
-    const bool in_gameplay = (Game::state == 100);
-    const bool in_play_overlay = (Game::state == 101 || Game::state == 105);
-    const bool allow_circle_cancel = (!in_gameplay && !in_play_overlay);
+    const unsigned edge = b & ~prev_b;
+    prev_b = b;
+    // Left stick only; pad.rx / pad.ry are intentionally ignored so the right
+    // stick cannot inject spurious directional or jump inputs.
+    const int dx = int(pad.lx) - 128;
+    const int dy = int(pad.ly) - 128;
+    const int adx = dx < 0 ? -dx : dx;
+    const int ady = dy < 0 ? -dy : dy;
+    const bool stick_l = dx < -64;
+    const bool stick_r = dx > 64;
+    const bool stick_u = in_gameplay ? (dy < -80 && ady > adx) : (dy < -64);
+    const bool stick_d = in_gameplay ? (dy > 80 && ady > adx) : (dy > 64);
+    const bool l_held = (b & SCE_CTRL_L1) != 0;
+    const bool l_edge = (edge & SCE_CTRL_L1) != 0;
+    const bool r_held = (b & SCE_CTRL_R1) != 0;
+    const bool r_edge = (edge & SCE_CTRL_R1) != 0;
+    const bool tri_edge = (edge & SCE_CTRL_TRIANGLE) != 0;
+    if (!r_held) r_consumed_by_combo = false;
+    if (in_gameplay && !reset) {
+      if (l_edge) Engine::blockPressed = true;
+      if (l_held && r_edge) {
+        Engine::switchMagicPressed = true;
+        r_consumed_by_combo = true;
+      }
+      if (l_held && tri_edge) Engine::switchWeaponPressed = true;
+      if (!l_held && tri_edge) Engine::heavyPressed = true;
+      if (!l_held && r_edge && !r_consumed_by_combo) Engine::magicPressed = true;
+      Engine::blockHeld = l_held;
+      Engine::magicHeld = !l_held && r_held && !r_consumed_by_combo;
+    } else {
+      r_consumed_by_combo = false;
+      Engine::blockHeld = false;
+      Engine::blockPressed = false;
+      Engine::magicHeld = false;
+      Engine::switchMagicPressed = false;
+      Engine::switchWeaponPressed = false;
+      Engine::heavyPressed = false;
+      Engine::magicPressed = false;
+    }
     const bool cross = (b & SCE_CTRL_CROSS) != 0;
     // The QTE wants KEY_FIRE (-5, the phone's centre OK key) for its "OK"
     // prompt (qteDirection 2); let Cross answer that prompt too.
     if (cross && in_gameplay && Game::qteActive && game.qteDirection == 2) crossFire = true;
     if (!cross || !in_gameplay || !Game::qteActive) crossFire = false;
-    // Left stick only; pad.rx / pad.ry are intentionally ignored so the right
-    // stick cannot inject spurious directional or jump inputs.
+    const bool dlg_confirm = in_dialogue && (
+        cross || (l_held && (b & (SCE_CTRL_R1 | SCE_CTRL_TRIANGLE)) != 0));
     const bool now[] = {
-        (b & SCE_CTRL_UP) || pad.ly < 64 || (in_gameplay && cross && !crossFire),
-        (b & SCE_CTRL_DOWN) || pad.ly > 192 || (in_gameplay && (b & SCE_CTRL_CIRCLE)),
-        (b & SCE_CTRL_LEFT) || pad.lx < 64,
-        (b & SCE_CTRL_RIGHT) || pad.lx > 192,
+        (b & SCE_CTRL_UP) || stick_u || (in_gameplay && cross && !crossFire),
+        (b & SCE_CTRL_DOWN) || stick_d || (in_gameplay && (b & SCE_CTRL_CIRCLE)),
+        (b & SCE_CTRL_LEFT) || stick_l,
+        (b & SCE_CTRL_RIGHT) || stick_r,
         ((b & SCE_CTRL_SQUARE) || (crossFire && in_gameplay)) != 0,
-        (b & (SCE_CTRL_TRIANGLE | SCE_CTRL_R1)) || (!in_gameplay && cross),
+        dlg_confirm || (!in_gameplay && !in_dialogue && cross),
         (b & SCE_CTRL_START) || (allow_circle_cancel && (b & SCE_CTRL_CIRCLE)),
-        (b & (SCE_CTRL_L1 | SCE_CTRL_SELECT)) != 0,
+        (b & SCE_CTRL_SELECT) != 0,
     };
     for (int i = 0; i < 8; ++i)
       if (sent[i] != now[i]) game.platformKey(codes[i], sent[i] = now[i]);

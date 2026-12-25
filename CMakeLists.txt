@@ -35,7 +35,7 @@ add_custom_command(
           ${GAME_VITA_CPP}.tmp
   COMMAND ${CMAKE_COMMAND} -E rename ${GAME_VITA_CPP}.tmp ${GAME_VITA_CPP}
   DEPENDS ${ROOT}/src/gen/Game.cpp ${ROOT}/tools/gow_psp_patches.py ${ROOT}/psp/patch_game_psp.py
-  COMMENT "Patching Game.cpp for the Vita ZH layout")
+  COMMENT "Patching Game.cpp for the Vita ZH-PSV layout")
 
 # The RU/UK/ZH string tables compile into locale_psp.cpp from the shared TSVs.
 set(LOCALE_INC ${CMAKE_CURRENT_BINARY_DIR}/locale_strings.inc)
@@ -75,6 +75,11 @@ target_include_directories(gow_betrayal PRIVATE
   ${ROOT}/psp                 # locale_psp.h, timgm.h
   ${ROOT}/vita)
 
+target_link_options(gow_betrayal PRIVATE
+  -Wl,-T,${ROOT}/vita/sce_segment_gap.ld)
+set_target_properties(gow_betrayal PROPERTIES
+  LINK_DEPENDS ${ROOT}/vita/sce_segment_gap.ld)
+
 target_link_libraries(gow_betrayal
   vita2d
   SceAppMgr_stub
@@ -110,9 +115,9 @@ if(NOT EXISTS "${LIVEAREA}/icon0.png" OR
     message(FATAL_ERROR "Failed to generate default LiveArea artwork via vita/make_assets.py")
   endif()
 endif()
-vita_create_vpk(gow_betrayal.vpk GOWB00001 gow_betrayal.self
+vita_create_vpk(gow_betrayal.vpk GOWB00002 gow_betrayal.self
   VERSION 01.00
-  NAME "God of War: Betrayal (ZH)"
+  NAME "God of War: Betrayal (PSV)"
   FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
   FILE ${LIVEAREA}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${LIVEAREA}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

@@ -92,16 +92,20 @@ python vita\deploy.py God-of-War-Betrayal_K800i_v1420.jar <console-root>
 
 `vita/deploy.py` copies `data/timgm.dat` automatically whenever it exists.
 
-## Controls
+## Controls (`zh-cn-psv` Greek-trilogy overhaul)
 
 | Vita | In game | Menu |
 | --- | --- | --- |
-| D-pad / analog | move | navigate |
-| Cross | jump, **OK** in QTE | confirm / start intro |
-| Circle | — | back / down |
-| Square | attack, **OK** in QTE | - |
-| Triangle or R1 | switch weapon | — |
-| L1 or Select | upgrade and magic menu | — |
+| D-pad / left analog | move / climb | navigate |
+| Cross (`×`) | jump / double-jump, **OK** in QTE | confirm / start intro |
+| Circle (`○`) | grab / open chest / lever | back / cancel |
+| Square (`□`) | light attack / combo, **OK** in QTE | — |
+| Triangle (`△`) | heavy attack / finisher | — |
+| L1 (`L`) | hold to block (block-cancel light attacks) | — |
+| R1 (`R`) | cast magic | — |
+| L1 + R1 | switch magic | — |
+| L1 + Triangle | switch weapon | — |
+| Select | upgrade menu | — |
 | Start | pause | pause / quit intro |
 
 ## Options menu rows (port-specific)
