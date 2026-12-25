@@ -515,13 +515,25 @@ Arr<int8_t> Engine::readRecord(int id) {
 
 bool Engine::writeRecord(int id, const Arr<int8_t>& data) {
   std::string p = recPath(id);
-  std::remove(p.c_str());
-  if (data == nullptr) return true;
-  FILE* f = std::fopen(p.c_str(), "wb");
+  if (data == nullptr) {
+    std::remove(p.c_str());
+    return true;
+  }
+  std::string tmp = p + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "wb");
   if (!f) return false;
   bool ok = data.length() == 0 || std::fwrite(data.data(), 1, (size_t)data.length(), f) == (size_t)data.length();
-  std::fclose(f);
-  return ok;
+  if (std::fclose(f) != 0) ok = false;
+  if (!ok) {
+    std::remove(tmp.c_str());
+    return false;
+  }
+  std::remove(p.c_str());
+  if (std::rename(tmp.c_str(), p.c_str()) != 0) {
+    std::remove(tmp.c_str());
+    return false;
+  }
+  return true;
 }
 
 // Record -9: 3 bytes = {sound on, unused, unused}; created as FF FF FF when missing.
@@ -832,7 +844,7 @@ void Engine::loadStringTable(int id) {
 #if defined(__PSP__) || defined(__vita__)
   localizationBank_ = id;
   // English supplies non-translatable script markers and original credits.
-  if (id == kRussianBank || id == kUkrainianBank) id = 10240;
+  if (id == kRussianBank || id == kUkrainianBank || id == kSimpChineseBank) id = 10240;
 #endif
   if (id == -1) {
     stringBytes_.clear();
@@ -879,33 +891,65 @@ void Engine::setFont(const Arr<Sprite*>& font) {
 }
 
 Sprite* Engine::findGlyph(char16_t c) {
-  int lo = 0, hi = font_.length() - 1;
-  while (lo <= hi) {
-    int mid = (lo + hi) >> 1;
-    char16_t v = (char16_t)font_[mid]->charCode;
-    if (v < c) lo = mid + 1;
-    else if (v > c) hi = mid - 1;
-    else return font_[mid];
+  auto findRaw = [&](char16_t ch) -> Sprite* {
+    if (font_ == nullptr) return nullptr;
+    int lo = 0, hi = font_.length() - 1;
+    while (lo <= hi) {
+      int mid = (lo + hi) >> 1;
+      char16_t v = (char16_t)font_[mid]->charCode;
+      if (v < ch) lo = mid + 1;
+      else if (v > ch) hi = mid - 1;
+      else return font_[mid];
+    }
+    return nullptr;
+  };
+#if defined(__PSP__) || defined(__vita__)
+  auto findExemplar = [&](char16_t ch) -> Sprite* {
+    if (font_ == nullptr) return nullptr;
+    Sprite* ex = findRaw(pspSmallCap(ch) ? u'e' : u'E');
+    if (!ex) ex = findRaw(u'E');
+    if (!ex && font_.length() > 0) ex = font_[0];
+    return ex;
+  };
+  if (c >= 0xE010 && c <= 0xE019) return findRaw((char16_t)(u'0' + (c - 0xE010)));
+  if (c >= 0xE020 && c <= 0xE029) {
+    const char16_t d = (char16_t)(u'0' + (c - 0xE020));
+    if (Sprite* s = pspDrawnGlyph(d, fontHeight(), findExemplar(d))) return s;
+    return findRaw(d);
   }
+  if (c == u'[' || c == u']' || c == u'{' || c == u'}') {
+    if (Sprite* s = pspDrawnGlyph(c, fontHeight(), findExemplar(c))) return s;
+  }
+  if (c >= 0x80 && pspHasChineseGlyph(c)) {
+    if (Sprite* s = pspDrawnGlyph(c, fontHeight(), findExemplar(c))) return s;
+  }
+#endif
+  if (Sprite* raw = findRaw(c)) return raw;
 #if defined(__PSP__) || defined(__vita__)
   if (font_ != nullptr && ((c >= 0x0400 && c <= 0x04ff) || c == u'«' || c == u'»' || c == u'—' ||
-                           c == u'’' || c == u'×' || c == u'□' || c == u'○' || c == u'△')) {
-    if (auto twin = pspLatinTwin(c)) return findGlyph(twin);
-    return pspDrawnGlyph(c, fontHeight(), findGlyph(pspSmallCap(c) ? u'e' : u'E'));
+                           c == u'’' || c == u'×' || c == u'□' || c == u'○' || c == u'△' ||
+                           (c >= 0xE001 && c <= 0xE004))) {
+    if (auto twin = pspLatinTwin(c)) return findRaw(twin);
+    return pspDrawnGlyph(c, fontHeight(), findExemplar(c));
   }
 #endif
   return nullptr;
 }
 
 int Engine::stringWidth(const String& s, int off, int len) {
-  Arr<char16_t> a(len);
-  for (int i = 0; i < len; i++) a[i] = s.charAt(off + i);
-  return charsWidth(a, 0, len);
+  if (font_ == nullptr) return len * 6;
+  int16_t total = 0;
+  for (int i = 0; i < len; i++) {
+    Sprite* g = findGlyph(s.charAt(off + i));
+    total = (int16_t)(total + (g ? g->advance : font_[2]->metric));
+  }
+  return total;
 }
 
 int Engine::charWidth(char16_t c) {
-  Arr<char16_t> a = Arr<char16_t>::make(c);
-  return charsWidth(a, 0, 1);
+  if (font_ == nullptr) return 6;
+  Sprite* g = findGlyph(c);
+  return g ? g->advance : font_[2]->metric;
 }
 
 int Engine::charsWidth(const Arr<char16_t>& s, int off, int len) {
@@ -920,12 +964,22 @@ int Engine::charsWidth(const Arr<char16_t>& s, int off, int len) {
 }
 
 int Engine::fontBaseline() { return font_ != nullptr ? font_[1]->metric : 10; }
-int Engine::fontHeight() { return font_ != nullptr ? font_[0]->metric : 12; }
+int Engine::fontHeight() { return font_ != nullptr ? std::max<int>(font_[0]->metric, 19) : 19; }
 
 void Engine::drawString(Graphics* g, const String& s, int off, int len, int x, int y, int anchor) {
-  Arr<char16_t> a(len);
-  for (int i = 0; i < len; i++) a[i] = s.charAt(off + i);
-  drawString(g, a, 0, len, x, y, anchor);
+  if (anchor & 64) y -= fontBaseline();
+  else if (anchor & 32) y -= fontHeight();
+  if (anchor & 9) x -= stringWidth(s, off, len) >> (anchor & 1);
+  if (font_ == nullptr) return;
+  for (int i = 0; i < len; i++) {
+    Sprite* gl = findGlyph(s.charAt(off + i));
+    if (gl) {
+      gl->draw(g, x, y, 0);
+      x += gl->advance;
+    } else {
+      x += font_[2]->metric;
+    }
+  }
 }
 
 void Engine::drawString(Graphics* g, const Arr<char16_t>& s, int off, int len, int x, int y, int anchor) {

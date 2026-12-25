@@ -1,102 +1,100 @@
-name: "Release God of War: Betrayal"
-
-# Push a tag, get a downloadable release:
-#
-#     git tag gow-v0.1.0 && git push origin gow-v0.1.0
-#
-# The "gow-v" prefix is what lets this repo publish God of War: Betrayal's own
-# releases later without them fighting over "the latest release" -- the
-# launcher's update check filters by this exact prefix (see
-# betrayal/port/src/launcher/update_check.h). The tag is the version: it is
-# compiled into the launcher and shown in its corner, so nothing needs bumping
-# by hand anywhere.
+name: Build and Release PS Vita VPK
 
 on:
   push:
-    tags: ['gow-v*']
-  # So a release can be re-cut without moving the tag, e.g. if the upload
-  # failed rather than the build.
+    tags:
+      - 'v*'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing tag to build and release (e.g. gow-v0.1.0)'
-        required: true
 
 permissions:
-  contents: write   # to create the release and upload to it
+  contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [zh-cn, zh-cn-psv]
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ matrix.branch }}
 
-      - name: Install Ninja
-        run: choco install ninja -y --no-progress
-
-      - name: Work out the version
-        id: version
-        shell: pwsh
+      - name: Python syntax check
         run: |
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
-          # The tag carries a leading "gow-v" by convention; the
-          # version the launcher displays does not.
-          if ($tag -notmatch '^gow-v(\d+\.\d+\.\d+.*)$') {
-            throw "tag '$tag' is not a God of War: Betrayal version tag -- expected something like gow-v0.1.0"
-          }
-          $version = $Matches[1]
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "zip=GodOfWarBetrayalRemastered-$tag-win64.zip" >> $env:GITHUB_OUTPUT
-          Write-Host "building $tag as version $version"
-        env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          python3 -m py_compile \
+            tools/gow_psp_patches.py \
+            psp/gen_locales.py \
+            psp/patch_game_psp.py \
+            vita/make_assets.py
 
-      # A release that fails its own build should not exist.
-      - name: Build the release
-        run: .\betrayal\port\build_dist.bat ${{ steps.version.outputs.version }}
+      - name: Run host unit & Chinese locale tests
+        run: make test
 
-      - name: Check the package
-        run: .\betrayal\port\check_dist.ps1
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - branch: zh-cn
+            vpk_name: gow-betrayal-zh-cn.vpk
+            artifact_name: gow-betrayal-zh-cn
+          - branch: zh-cn-psv
+            vpk_name: gow-betrayal-zh-cn-psv.vpk
+            artifact_name: gow-betrayal-zh-cn-psv
+    steps:
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
 
-      - name: Zip it
-        shell: pwsh
+      - name: Ensure build tools (Python3, Pillow, CMake, Ninja)
         run: |
-          Compress-Archive -Path betrayal/port/dist/* `
-                           -DestinationPath ${{ steps.version.outputs.zip }} `
-                           -CompressionLevel Optimal
-          Get-Item ${{ steps.version.outputs.zip }} |
-            ForEach-Object { "{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+          if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import PIL" >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+              apt-get update && apt-get install -y --no-install-recommends python3 python3-pil cmake ninja-build
+            elif command -v apk >/dev/null 2>&1; then
+              apk add --no-cache python3 py3-pillow cmake ninja
+            fi
+          fi
 
-      # `gh` is on the runner already, so this needs no third-party action.
-      # --verify-tag so a typo cannot invent a tag that does not exist.
-      - name: Publish
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build PS Vita VPK
         run: |
-          $tag = "${{ steps.version.outputs.tag }}"
-          $notesPath = "release_notes.md"
-          # Both encodings explicit: the template is UTF-8 without a BOM and
-          # may have typographic punctuation in it, which Windows PowerShell
-          # would read as the ANSI codepage and mangle.
-          (Get-Content .github/release_notes_template.md -Raw -Encoding utf8).Replace('{{TAG}}', $tag) |
-            Set-Content $notesPath -Encoding utf8
-          $existing = gh release view $tag --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "release $tag already exists -- replacing its asset"
-            gh release upload $tag ${{ steps.version.outputs.zip }} --clobber
-          } else {
-            # Pre-release while the major version is 0. Tagging
-            # gow-v1.0.0 flips it automatically -- no workflow edit
-            # needed on the day that happens. The flag can also be flipped
-            # by hand afterwards without rebuilding.
-            $ghArgs = @('release', 'create', $tag, '${{ steps.version.outputs.zip }}',
-                        '--title', "God of War: Betrayal Remastered ${{ steps.version.outputs.version }}",
-                        '--notes-file', $notesPath, '--verify-tag')
-            if ("${{ steps.version.outputs.version }}" -match '^0\.' -or
-                "${{ steps.version.outputs.version }}" -match '-') { $ghArgs += '--prerelease' }
-            gh @ghArgs
-          }
+          rm -rf build dist_release
+          cmake -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          mkdir -p dist_release
+          cp -f build/gow_betrayal.vpk "dist_release/${{ matrix.vpk_name }}"
+          ls -lh "dist_release/${{ matrix.vpk_name }}"
+
+      - name: Upload VPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist_release/${{ matrix.vpk_name }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all VPK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/gow-betrayal-zh-cn/gow-betrayal-zh-cn.vpk
+            artifacts/gow-betrayal-zh-cn-psv/gow-betrayal-zh-cn-psv.vpk

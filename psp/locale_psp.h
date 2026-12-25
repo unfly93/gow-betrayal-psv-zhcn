@@ -1,9 +1,10 @@
 #pragma once
 #include "engine.h"
+#include "zh_psp.h"
 
 namespace gow {
-constexpr int kRussianBank = -2, kUkrainianBank = -3;
-constexpr int kRussianName = 293, kUkrainianName = 294;
+constexpr int kRussianBank = -2, kUkrainianBank = -3, kSimpChineseBank = -4;
+constexpr int kRussianName = 293, kUkrainianName = 294, kSimpChineseName = 295;
 constexpr int kLanguageRecord = -10;
 
 const char16_t* pspLocalized(int bank, int index);

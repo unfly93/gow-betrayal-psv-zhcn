@@ -21,27 +21,34 @@ set(ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # The translated game code relies on the two's-complement wrap the PSP build used.
-add_compile_options(-fwrapv -fno-strict-aliasing)
+add_compile_options(-fwrapv -fno-strict-aliasing -Wno-psabi)
 
 # --- generated sources ------------------------------------------------------
-# Game.cpp is specialized for the handheld layout (640x360 + Russian/Ukrainian),
-# exactly as the PSP build does it.
+# Game.cpp is specialized for the handheld layout (640x360 + ZH/RU/UK),
+# matching the PSP zh-cn patch pipeline with atomic .tmp rename.
 set(GAME_VITA_CPP ${CMAKE_CURRENT_BINARY_DIR}/GameVita.cpp)
 add_custom_command(
   OUTPUT ${GAME_VITA_CPP}
   COMMAND ${Python3_EXECUTABLE} ${ROOT}/tools/gow_psp_patches.py
-          ${ROOT}/src/gen/Game.cpp ${GAME_VITA_CPP}
-  DEPENDS ${ROOT}/src/gen/Game.cpp ${ROOT}/tools/gow_psp_patches.py
-  COMMENT "Patching Game.cpp for the Vita layout")
+          ${ROOT}/src/gen/Game.cpp ${GAME_VITA_CPP}.tmp
+  COMMAND ${Python3_EXECUTABLE} ${ROOT}/psp/patch_game_psp.py
+          ${GAME_VITA_CPP}.tmp
+  COMMAND ${CMAKE_COMMAND} -E rename ${GAME_VITA_CPP}.tmp ${GAME_VITA_CPP}
+  DEPENDS ${ROOT}/src/gen/Game.cpp ${ROOT}/tools/gow_psp_patches.py ${ROOT}/psp/patch_game_psp.py
+  COMMENT "Patching Game.cpp for the Vita ZH layout")
 
-# The RU/UK string tables compile into locale_psp.cpp from the shared TSVs.
+# The RU/UK/ZH string tables compile into locale_psp.cpp from the shared TSVs.
 set(LOCALE_INC ${CMAKE_CURRENT_BINARY_DIR}/locale_strings.inc)
 add_custom_command(
   OUTPUT ${LOCALE_INC}
   COMMAND ${Python3_EXECUTABLE} ${ROOT}/psp/gen_locales.py
           ${ROOT}/psp/locales.tsv ${ROOT}/psp/controls_psp.tsv ${LOCALE_INC}
-  DEPENDS ${ROOT}/psp/locales.tsv ${ROOT}/psp/controls_psp.tsv ${ROOT}/psp/gen_locales.py
-  COMMENT "Generating RU/UK locale tables")
+          --zh ${ROOT}/psp/gow_zh_sample.tsv
+          --glyphs ${ROOT}/psp/zh_glyphs_16.inc
+  DEPENDS ${ROOT}/psp/locales.tsv ${ROOT}/psp/controls_psp.tsv
+          ${ROOT}/psp/gow_zh_sample.tsv ${ROOT}/psp/zh_glyphs_16.inc
+          ${ROOT}/psp/gen_locales.py
+  COMMENT "Generating RU/UK/ZH locale tables")
 
 file(GLOB CORE_SRC CONFIGURE_DEPENDS ${ROOT}/src/*.cpp)
 file(GLOB GEN_SRC CONFIGURE_DEPENDS ${ROOT}/src/gen/*.cpp)
@@ -57,14 +64,15 @@ add_executable(gow_betrayal
   ${GEN_SRC}
   ${GAME_VITA_CPP}
   ${ROOT}/psp/locale_psp.cpp
+  ${ROOT}/psp/zh_psp.cpp
   ${ROOT}/third_party/stb/stb_image_impl.cpp
   ${LOCALE_INC})
 
 target_include_directories(gow_betrayal PRIVATE
+  ${CMAKE_CURRENT_BINARY_DIR} # locale_strings.inc (must precede psp/)
   ${ROOT}/src
   ${ROOT}/third_party/stb
   ${ROOT}/psp                 # locale_psp.h, timgm.h
-  ${CMAKE_CURRENT_BINARY_DIR} # locale_strings.inc
   ${ROOT}/vita)
 
 target_link_libraries(gow_betrayal
@@ -77,6 +85,7 @@ target_link_libraries(gow_betrayal
   SceGxm_stub
   SceKernelThreadMgr_stub
   SceLibKernel_stub
+  ScePower_stub
   SceProcessmgr_stub
   SceSysmem_stub
   SceSysmodule_stub
@@ -87,9 +96,23 @@ target_link_libraries(gow_betrayal
 vita_create_self(gow_betrayal.self gow_betrayal)
 
 set(LIVEAREA ${ROOT}/vita/sce_sys)
+if(NOT EXISTS "${LIVEAREA}/icon0.png" OR
+   NOT EXISTS "${LIVEAREA}/livearea/contents/bg.png" OR
+   NOT EXISTS "${LIVEAREA}/livearea/contents/startup.png" OR
+   NOT EXISTS "${LIVEAREA}/livearea/contents/template.xml")
+  set(LIVEAREA ${CMAKE_CURRENT_BINARY_DIR}/sce_sys)
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} ${ROOT}/vita/make_assets.py
+            ${ROOT}/artwork/icon0.png ${ROOT}/artwork/icon0.png ${ROOT}/artwork/pic1.png
+            ${CMAKE_CURRENT_BINARY_DIR}
+    RESULT_VARIABLE LIVEAREA_RC)
+  if(NOT LIVEAREA_RC EQUAL 0)
+    message(FATAL_ERROR "Failed to generate default LiveArea artwork via vita/make_assets.py")
+  endif()
+endif()
 vita_create_vpk(gow_betrayal.vpk GOWB00001 gow_betrayal.self
   VERSION 01.00
-  NAME "God of War: Betrayal"
+  NAME "God of War: Betrayal (ZH)"
   FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
   FILE ${LIVEAREA}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE ${LIVEAREA}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

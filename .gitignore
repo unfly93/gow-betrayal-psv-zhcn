@@ -24,7 +24,15 @@ __pycache__/
 
 # --- Vita port output (regenerable via CMake + vita/make_assets.py) ---
 /build/
+/build-*/
+/dist_vpk/
+/dist_release/
 /vita/sce_sys/
+/psp/locale_strings.inc
+/psp/GamePsp.cpp
+/psp/GamePsp.cpp.tmp
+/psp/*.o
+/psp/*.d
 
 # --- Port runtime output ---
 crash.txt

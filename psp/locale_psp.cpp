@@ -1,4 +1,5 @@
 #include "locale_psp.h"
+#include "zh_psp.h"
 
 #include <algorithm>
 #include <array>
@@ -101,9 +102,11 @@ uint32_t rowInk(const Sprite& source, int y) {
 const char16_t* pspLocalized(int bank, int index) {
   if (index == kRussianName) return u"Русский";
   if (index == kUkrainianName) return u"Українська";
+  if (index == kSimpChineseName) return u"简体中文";
   if (index < 0 || index >= 293) return nullptr;
   if (bank == kRussianBank) return kRussian[index];
   if (bank == kUkrainianBank) return kUkrainian[index];
+  if (bank == kSimpChineseBank) return kSimpChinese[index];
   const int* entry = std::lower_bound(std::begin(kControlIds), std::end(kControlIds), index);
   if (entry == std::end(kControlIds) || *entry != index) return nullptr;
   const auto n = entry - kControlIds;
@@ -131,6 +134,7 @@ char16_t pspLatinTwin(char16_t c) {
 }
 
 Sprite* pspDrawnGlyph(char16_t c, int fontHeight, const Sprite* exemplar) {
+  if (Sprite* s = zhDrawnGlyph(c, exemplar)) return s;
   char16_t cap = upper(c);
   auto shape = std::find_if(std::begin(shapes), std::end(shapes), [cap](const Shape& g) { return g.letter == cap; });
   if (shape == std::end(shapes) || !exemplar || !exemplar->sheet) return nullptr;

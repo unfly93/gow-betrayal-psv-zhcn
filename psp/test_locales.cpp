@@ -21,7 +21,7 @@ int main() {
       return 1;
     }
   }
-  for (int bank : {kRussianBank, kUkrainianBank}) {
+  for (int bank : {kRussianBank, kUkrainianBank, kSimpChineseBank}) {
     for (int index = 0; index < 293; ++index) {
       if (auto s = pspLocalized(bank, index)) {
         for (char16_t c : std::u16string_view(s)) {
@@ -44,5 +44,17 @@ int main() {
       if (s.find(button) == s.npos || !pspDrawnGlyph(button, 17, &exemplar)) return 5;
     }
   }
-  std::puts("All eight control guides are present; Cyrillic and PSP button glyphs verified");
+  const char16_t* zhGuide = pspLocalized(kSimpChineseBank, 114);
+  if (!zhGuide) return 6;
+  auto zhs = std::u16string_view(zhGuide);
+  for (char16_t button : std::u16string_view(u"□×○△\ue001\ue002\ue003\ue004")) {
+    if (zhs.find(button) == zhs.npos || !pspDrawnGlyph(button, 17, &exemplar)) return 7;
+  }
+  for (char16_t c : std::u16string_view(u"屏幕缩放柔和锐利帧率简体中文0123456789{}[]")) {
+    if (!pspDrawnGlyph(c, 17, &exemplar)) {
+      std::fprintf(stderr, "Missing Vita/ZH UI glyph U+%04x\n", (unsigned)c);
+      return 8;
+    }
+  }
+  std::puts("All nine control guides are present; Cyrillic, Simplified Chinese, and PS button glyphs verified");
 }

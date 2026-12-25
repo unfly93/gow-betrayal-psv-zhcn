@@ -18,14 +18,39 @@ The game data is **not** included. You supply your own copy of the Sony Ericsson
 
 Generated files are produced from `names.map` and the patch scripts; see `tools/gow_psp_patches.py`.
 
+## 安装与双版本共存（PS Vita）
+
+本项目提供两个可同时安装于 PS Vita 桌面且共享资源与存档的汉化分支：
+
+| 分支 | `TITLE_ID` | LiveArea 标题 | 说明 |
+| --- | --- | --- | --- |
+| `zh-cn` | `GOWB00001` | `God of War: Betrayal (ZH)` | 原版操控忠实纯汉化（16px 点阵中文 + PS 彩色按键图标） |
+| `zh-cn-psv` | `GOWB00002` | `God of War: Betrayal (PSV)` | 汉化 + 希腊正传操控与平衡重构（`□` 轻击 / `△` 重击 / `L` 独立防御 / `R` 魔法 / 双槽 HUD） |
+
+1. 通过 VitaShell 安装对应分支的 `.vpk`。
+2. 使用 `python3 psp/prepare_data.py God-of-War-Betrayal_K800i_v1420.jar gow_vita_data` 从索尼爱立信 K800i v1.4.20 原版 JAR 提取资源包（或使用 `vita/deploy.py` 一键部署）。
+3. 将数据复制到 PS Vita 存储卡（两个版本**完全共享**以下目录与兼容存档，且存档均采用同目录 `.tmp` + 原子重命名写入防止掉档）：
+
+```
+ux0:data/gow-betrayal/data/        <- RP1..RP34（31 个资源包）+ 可选 timgm.dat
+ux0:data/gow-betrayal/saves/       <- 自动创建（双版本共享兼容存档，原子写盘）
+ux0:data/gow-betrayal/INTRO.BIN    <- 可选 PINT 开场视频
+ux0:data/gow-betrayal/gow-vita.log <- 运行日志（排查黑屏/缺文件/异常）
+```
+
 ## Build
 
-Requires [VitaSDK](https://vitasdk.org) in `C:\vitasdk` (or `$VITASDK`) with `vita2d` and `zlib`, plus CMake, Ninja and Python 3 with Pillow:
+Requires [VitaSDK](https://vitasdk.org) in `/usr/local/vitasdk` (or `$VITASDK`) with `vita2d` and `zlib`, plus CMake, Ninja and Python 3 with Pillow:
 
 ```sh
-python3 vita/make_assets.py <icon> <startup> <bg> vita   # LiveArea art, once
-cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=C:/vitasdk/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build                                   # -> build/gow_betrayal.vpk
+./vita/build_vpk.sh    # 按当前 Git 分支自动分流输出至 dist_vpk/<branch>/
+```
+
+或手动构建（若 `vita/sce_sys/` 不存在，CMake 会自动调用 `vita/make_assets.py` 基于 `artwork/` 生成默认 LiveArea 素材）：
+
+```sh
+cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release
+cmake --build build    # -> build/gow_betrayal.vpk
 ```
 
 The VPK carries the LiveArea artwork only; no game data is committed or distributed.

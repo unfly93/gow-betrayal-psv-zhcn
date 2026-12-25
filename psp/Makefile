@@ -1,9 +1,10 @@
+.DELETE_ON_ERROR:
 TARGET = gow_betrayal
 CORE = ../src
 THIRD = ../third_party
 PYTHON ?= python3
 VPATH = $(CORE):$(CORE)/gen:$(THIRD)/stb
-OBJS = main_psp.o intro_psp.o audio_psp.o locale_psp.o engine.o scene.o gfx.o jrt.o platform.o \
+OBJS = main_psp.o intro_psp.o audio_psp.o locale_psp.o zh_psp.o engine.o scene.o gfx.o jrt.o platform.o \
        GamePsp.o $(filter-out Game.o,$(notdir $(patsubst %.cpp,%.o,$(wildcard $(CORE)/gen/*.cpp)))) \
        stb_image_impl.o
 INCDIR = $(CORE) $(THIRD)/stb
@@ -37,11 +38,13 @@ include $(PSPSDK)/lib/build.mak
 
 $(PSP_EBOOT): $(ART_FILES) Makefile
 
-GamePsp.cpp: $(CORE)/gen/Game.cpp ../tools/gow_psp_patches.py
-	$(PYTHON) ../tools/gow_psp_patches.py $< $@
+GamePsp.cpp: $(CORE)/gen/Game.cpp ../tools/gow_psp_patches.py patch_game_psp.py
+	$(PYTHON) ../tools/gow_psp_patches.py $< $@.tmp
+	$(PYTHON) patch_game_psp.py $@.tmp
+	mv -f $@.tmp $@
 
 locale_psp.o: locale_strings.inc
-locale_strings.inc: locales.tsv controls_psp.tsv gen_locales.py
-	$(PYTHON) gen_locales.py locales.tsv controls_psp.tsv $@
+locale_strings.inc: locales.tsv controls_psp.tsv gow_zh_sample.tsv zh_glyphs_16.inc gen_locales.py
+	$(PYTHON) gen_locales.py locales.tsv controls_psp.tsv $@ --zh gow_zh_sample.tsv --glyphs zh_glyphs_16.inc
 
 -include $(OBJS:.o=.d)

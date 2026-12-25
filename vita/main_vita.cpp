@@ -7,6 +7,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,10 +29,25 @@ void shutdownAudio();
 unsigned playIntro(bool (*cancel)(), void (*log)(const char*));
 
 namespace {
-constexpr const char* kBuild = "vita-001";
+constexpr const char* kBuild = "vita-zh-001";
 constexpr const char* kHomeDir = "ux0:data/gow-betrayal";
-int fps = 25;
+int fps = 30;
 std::atomic<bool> exiting{false};
+std::atomic<bool> suspended{false};
+std::atomic<bool> powerResumed{false};
+
+int powerCallback(int, int, int powerInfo, void*) {
+  if (powerInfo & (SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_APP_SUSPEND)) {
+    suspended = true;
+  }
+  if (powerInfo & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_SYSTEM_RESUMING |
+                   SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_APP_RESUMING |
+                   SCE_POWER_CB_AFTER_SYSTEM_RESUME)) {
+    suspended = false;
+    powerResumed = true;
+  }
+  return 0;
+}
 
 void log(const char* message) {
   if (FILE* f = std::fopen("ux0:data/gow-betrayal/gow-vita.log", "a")) {
@@ -151,34 +167,55 @@ void showError(const char* message) {
 struct Controls {
   bool sent[8]{};
   unsigned suppress = 0;
+  bool suppressNext = false;
+  int last_state = -1;
   // Cross latched onto FIRE (the QTE "OK" prompt) until it is released, so that
   // holding it through the next prompt cannot inject a spurious UP press.
   bool crossFire = false;
   static constexpr int codes[] = {-1, -2, -3, -4, -5, -6, -7, 35};
   void poll(Game& game, bool reset = false) {
     SceCtrlData pad{};
-    if (!reset) sceCtrlPeekBufferPositive(0, &pad, 1);
-    else pad.lx = pad.ly = 128;
+    if (!reset) {
+      sceCtrlPeekBufferPositive(0, &pad, 1);
+      if (suppressNext) {
+        suppress |= pad.buttons;
+        suppressNext = false;
+      }
+    } else {
+      pad.lx = pad.ly = 128;
+      crossFire = false;
+      suppressNext = true;
+    }
+    if (!reset && last_state != 100 && Game::state == 100) {
+      suppress |= pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE |
+                                 SCE_CTRL_TRIANGLE | SCE_CTRL_L1 | SCE_CTRL_R1);
+    }
+    last_state = Game::state;
     suppress &= pad.buttons;
     const unsigned b = pad.buttons & ~suppress;
-    const bool menu = Game::state != 100;
+    const bool in_gameplay = (Game::state == 100);
+    const bool in_play_overlay = (Game::state == 101 || Game::state == 105);
+    const bool allow_circle_cancel = (!in_gameplay && !in_play_overlay);
     const bool cross = (b & SCE_CTRL_CROSS) != 0;
     // The QTE wants KEY_FIRE (-5, the phone's centre OK key) for its "OK"
     // prompt (qteDirection 2); let Cross answer that prompt too.
-    if (cross && !menu && Game::qteActive && game.qteDirection == 2) crossFire = true;
-    if (!cross || menu || !Game::qteActive) crossFire = false;
+    if (cross && in_gameplay && Game::qteActive && game.qteDirection == 2) crossFire = true;
+    if (!cross || !in_gameplay || !Game::qteActive) crossFire = false;
+    // Left stick only; pad.rx / pad.ry are intentionally ignored so the right
+    // stick cannot inject spurious directional or jump inputs.
     const bool now[] = {
-        (b & SCE_CTRL_UP) || pad.ly < 64 || (!menu && cross && !crossFire),
-        (b & SCE_CTRL_DOWN) || pad.ly > 192 || (!menu && (b & SCE_CTRL_CIRCLE)),
+        (b & SCE_CTRL_UP) || pad.ly < 64 || (in_gameplay && cross && !crossFire),
+        (b & SCE_CTRL_DOWN) || pad.ly > 192 || (in_gameplay && (b & SCE_CTRL_CIRCLE)),
         (b & SCE_CTRL_LEFT) || pad.lx < 64,
         (b & SCE_CTRL_RIGHT) || pad.lx > 192,
-        ((b & SCE_CTRL_SQUARE) || (crossFire && !menu)) != 0,
-        (b & (SCE_CTRL_TRIANGLE | SCE_CTRL_R1)) || (menu && cross),
-        (b & SCE_CTRL_START) || (menu && (b & SCE_CTRL_CIRCLE)),
+        ((b & SCE_CTRL_SQUARE) || (crossFire && in_gameplay)) != 0,
+        (b & (SCE_CTRL_TRIANGLE | SCE_CTRL_R1)) || (!in_gameplay && cross),
+        (b & SCE_CTRL_START) || (allow_circle_cancel && (b & SCE_CTRL_CIRCLE)),
         (b & (SCE_CTRL_L1 | SCE_CTRL_SELECT)) != 0,
     };
     for (int i = 0; i < 8; ++i)
       if (sent[i] != now[i]) game.platformKey(codes[i], sent[i] = now[i]);
+    if (reset) game.clearKeys();
   }
 };
 
@@ -195,10 +232,10 @@ String Port::label(int row) {
     return String(ru ? (fps == 30 ? u"Кадры: 30" : u"Кадры: 25")
                      : (fps == 30 ? u"Кадри: 30" : u"Кадри: 25"));
   }
-  if (row == 0) return String(u"Screen: 640x360");
+  if (row == 0) return String(u"屏幕: 640x360");
   if (row == 1)
-    return String(vita::gVideo.smoothScaling() ? u"Pixel scale: smooth" : u"Pixel scale: sharp");
-  return String(fps == 30 ? u"FPS: 30" : u"FPS: 25");
+    return String(vita::gVideo.smoothScaling() ? u"缩放: 柔和" : u"缩放: 锐利");
+  return String(fps == 30 ? u"帧率: 30" : u"帧率: 25");
 }
 
 void Port::change(int row, int) {
@@ -229,6 +266,8 @@ int main(int argc, char** argv) {
   makeDirs();
   log("boot");
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+  SceUID powerCb = sceKernelCreateCallback("GOW power", 0, powerCallback, nullptr);
+  if (powerCb >= 0) scePowerRegisterCallback(powerCb);
   pickDirs();
   {
     char msg[160];
@@ -262,12 +301,9 @@ int main(int argc, char** argv) {
                 "prepare_data.py to:\n"
                 "ux0:data/gow-betrayal/data");
     } else {
-      Game::languageStringBanks = Arr<int>::make(10240, 12288, 33792, 29696, 30720, 32768,
-                                                 kRussianBank, kUkrainianBank);
-      Game::languageNameStrings = Arr<int>::make(23, 24, 21, 20, 22, 19, kRussianName, kUkrainianName);
-      const auto language = Engine::readRecord(kLanguageRecord);
-      if (language.length() == 1 && language[0] >= 0 && language[0] < Game::languageStringBanks.length())
-        Game::languageIndex = language[0];
+      Game::languageStringBanks = Arr<int>::make(kSimpChineseBank);
+      Game::languageNameStrings = Arr<int>::make(kSimpChineseName);
+      Game::languageIndex = 0;
 
       Surface screen(kVitaWidth, kScreenH);
       Controls input;
@@ -275,14 +311,39 @@ int main(int argc, char** argv) {
       log(initAudio() ? "audio ready" : "audio unavailable");
       log("game initialized");
 
+      bool paused = false;
       int lastState = Game::state;
-      double reportAt = nowMs() + 5000;
+      double prevLoopMs = nowMs();
+      double reportAt = prevLoopMs + 5000;
       long startTicks = 0, startPaints = 0;
       long state0Frames = 0;
       bool firstFrame = true;
       while (!exiting && !game.quit) {
-        input.poll(game);
+        sceKernelCheckCallback();
         const double start = nowMs();
+        if (suspended.load()) {
+          if (!paused) {
+            input.poll(game, true);
+            game.shown = false;
+            game.hideNotify();
+            paused = true;
+          }
+          prevLoopMs = start;
+          sceKernelDelayThread(16000);
+          continue;
+        }
+        if (paused || powerResumed.exchange(false) || (start - prevLoopMs > 500.0)) {
+          input.poll(game, true);
+          if (paused) {
+            game.shown = true;
+            game.showNotify();
+            paused = false;
+          } else {
+            game.resetFrameTimer();
+          }
+        }
+        prevLoopMs = start;
+        input.poll(game);
         const auto old = game.paintCount;
         const int wait = game.runFrame(start, screen);
         // Crash triage: bad_alloc used to land between "game initialized" and "state=78".
@@ -310,8 +371,12 @@ int main(int argc, char** argv) {
         }
         // The engine returns the time until the next deadline, drawing included.
         const double deadline = start + wait;
-        while (!exiting) {
-          const int remaining = (int)((deadline - nowMs()) * 1000);
+        while (!exiting && !suspended.load()) {
+          sceKernelCheckCallback();
+          const double cur = nowMs();
+          if (cur - prevLoopMs > 500.0 || powerResumed.load()) break;
+          prevLoopMs = cur;
+          const int remaining = (int)((deadline - cur) * 1000);
           if (remaining <= 0) break;
           sceKernelDelayThread(std::min(remaining, 8000));
           input.poll(game);
@@ -325,6 +390,10 @@ int main(int argc, char** argv) {
     showError(e.what());
   }
   shutdownAudio();
+  if (powerCb >= 0) {
+    scePowerUnregisterCallback(powerCb);
+    sceKernelDeleteCallback(powerCb);
+  }
   log("exit");
   vita::gVideo.shutdown();
   sceKernelExitProcess(0);
